@@ -159,10 +159,16 @@ if errorlevel 1 (
 )
 
 echo [5/5] Creating GitHub release...
+:: Remove test-prefixed and helper binaries before gathering assets
+del /s /q "%SRC_DIR%\build\*test*.exe" >nul 2>&1
+del /s /q "%SRC_DIR%\build\test*.exe" >nul 2>&1
+del /s /q "%SRC_DIR%\build\win_kill.exe" >nul 2>&1
+del /s /q "%SRC_DIR%\build\uname.exe" >nul 2>&1
+
 :: Gather all files to upload
-set ASSETS="%SRC_DIR%\build\*.msi" "%SRC_DIR%\build\*.zip" "%SRC_DIR%\build\*.exe" "%SRC_DIR%\build\bin\Release\*.exe"
+set ASSETS="%SRC_DIR%\build\*.msi" "%SRC_DIR%\build\*.zip" "%SRC_DIR%\build\*!PROJECT!*.exe" "%SRC_DIR%\build\Release\*!PROJECT!*.exe" "%SRC_DIR%\build\bin\Release\*!PROJECT!*.exe"
 :: If single config generator was used, Release won't exist.
-if exist "%SRC_DIR%\build\redis-server.exe" set ASSETS="%SRC_DIR%\build\*.msi" "%SRC_DIR%\build\*.zip" "%SRC_DIR%\build\*.exe" "%SRC_DIR%\build\bin\*.exe"
+if exist "%SRC_DIR%\build\!PROJECT!-server.exe" set ASSETS="%SRC_DIR%\build\*.msi" "%SRC_DIR%\build\*.zip" "%SRC_DIR%\build\*!PROJECT!*.exe" "%SRC_DIR%\build\bin\*!PROJECT!*.exe"
 
 gh release create %TAG% %ASSETS% --title "%PROJECT% %TAG% for Windows" --notes "Automated local build of %PROJECT% %TAG% for Windows"
 
