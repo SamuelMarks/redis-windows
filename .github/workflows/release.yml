@@ -35,18 +35,18 @@ jobs:
         id: check
         run: |
           LATEST_UPSTREAM=$(curl -s https://api.github.com/repos/redis/redis/releases/latest | jq -r .tag_name)
-          if [ "$LATEST_UPSTREAM" == "null" ] || [ -z "$LATEST_UPSTREAM" ]; then
-            echo "should_build=false" >> $GITHUB_OUTPUT
+          if [ "$LATEST_UPSTREAM" = "null" ] || [ -z "$LATEST_UPSTREAM" ]; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          
-          LATEST_LOCAL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/${{ github.repository }}/releases/tags/$LATEST_UPSTREAM | jq -r .tag_name)
-          
-          if [ "$LATEST_LOCAL" == "$LATEST_UPSTREAM" ]; then
-            echo "should_build=false" >> $GITHUB_OUTPUT
+
+          LATEST_LOCAL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" "https://api.github.com/repos/${{ github.repository }}/releases/tags/$LATEST_UPSTREAM" | jq -r .tag_name)
+
+          if [ "$LATEST_LOCAL" = "$LATEST_UPSTREAM" ]; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
           else
-            echo "should_build=true" >> $GITHUB_OUTPUT
-            echo "version=$LATEST_UPSTREAM" >> $GITHUB_OUTPUT
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "version=$LATEST_UPSTREAM" >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -59,13 +59,14 @@ jobs:
       PROJECT: ${{ github.event.inputs.project || 'redis' }}
       VERSION: ${{ github.event.inputs.version || needs.check-upstream.outputs.version || github.ref_name }}
     steps:
-      - name: Checkout windows build repo (Overlay & Patches)
-        uses: actions/checkout@v7
+      - name: Checkout redis-windows out-of-tree build repository
+        uses: actions/checkout@v4
         with:
-          path: build-repo
+          path: redis-windows
 
-      - name: Determine Upstream Ref
+      - name: Determine upstream ref
         id: determine_ref
+        shell: pwsh
         run: |
           $ref = $env:VERSION
           if ($ref -match '^v(?<version>\d.*)') {
@@ -74,97 +75,61 @@ jobs:
               $ref = 'unstable'
           }
           echo "UPSTREAM_REF=$ref" >> $env:GITHUB_ENV
-        shell: pwsh
 
-      - name: Checkout upstream source
-        uses: actions/checkout@v7
+      - name: Checkout pristine upstream source
+        uses: actions/checkout@v4
         with:
           repository: ${{ env.PROJECT == 'valkey' && 'valkey-io/valkey' || 'redis/redis' }}
           ref: ${{ env.UPSTREAM_REF }}
-          path: src
+          path: upstream-redis
 
-      - name: Apply Overlay
-        run: Copy-Item -Recurse -Force build-repo\overlay\* src\
+      - name: Configure out-of-tree CMake
         shell: pwsh
-
-      - name: Patch version.h
         run: |
-          cd src
-          $ver = $env:VERSION
-          if ($ver -match "^v?(\d+\.\d+)(-[a-zA-Z0-9]+)?$") {
-              $ver = "$($Matches[1]).0$($Matches[2])"
-          } elseif ($ver -match "^v?(\d+)$") {
-              $ver = "$($Matches[1]).0.0"
-          }
-          (Get-Content src/version.h) -replace 'REDIS_VERSION ".*"', "REDIS_VERSION `"$ver`"" | Set-Content src/version.h
-        shell: pwsh
-
-      - name: Apply Patches
-        run: |
-          cd src
-          foreach ($patch in Get-ChildItem ../build-repo/patches/*.patch) {
-            git apply --ignore-space-change --ignore-whitespace "$patch"
-            if ($LASTEXITCODE -ne 0) {
-              Write-Error "Failed to apply $patch"
-              exit 1
-            }
-          }
-        shell: pwsh
-
-      - name: Configure CMake
-        run: |
-          cd src
           $ErrorActionPreference = "Continue"
-          cmake -G "Visual Studio 18 2026" -A x64 -B build -S cmake 2> $null
+          cmake -G "Visual Studio 18 2026" -A x64 -S redis-windows -B build -DREDIS_SOURCE_DIR="$PWD/upstream-redis" -DBUILD_TESTING=ON 2> $null
           if ($LASTEXITCODE -ne 0) {
-              cmake -B build -S cmake
+              cmake -G "Visual Studio 17 2022" -A x64 -S redis-windows -B build -DREDIS_SOURCE_DIR="$PWD/upstream-redis" -DBUILD_TESTING=ON
               if ($LASTEXITCODE -ne 0) {
                   Write-Error "CMake configuration failed."
                   exit 1
               }
           }
-        shell: pwsh
 
       - name: Build
-        run: cmake --build src/build --config Release
+        run: cmake --build build --config Release -j4
 
-      - name: Create Packages
+      - name: Run CTest suite (including upstream immutability gate)
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Create packages
+        shell: pwsh
         run: |
-          cd src/build
+          Push-Location build
           cpack -G WIX -C Release
           cpack -G NSIS -C Release
           cpack -G ZIP -C Release
-        shell: pwsh
+          Pop-Location
 
-      - name: Clean test artifacts
-        run: |
-          Get-ChildItem -Path src/build -Recurse -Include "test*","win_kill.exe","uname.exe" -File | Remove-Item -Force
-        shell: pwsh
-
-      - name: Upload Artifacts
-        uses: actions/upload-artifact@v7
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PROJECT }}-Windows-Binaries
           path: |
-            src/build/*.msi
-            src/build/*.zip
-            src/build/*${{ env.PROJECT }}*.exe
-            src/build/Release/*${{ env.PROJECT }}*.exe
-            src/build/bin/Release/*${{ env.PROJECT }}*.exe
-            !src/build/**/test*
-            !src/build/**/test_*
+            build/*.msi
+            build/*.zip
+            build/bin/Release/*${{ env.PROJECT }}*.exe
+            build/bin/*${{ env.PROJECT }}*.exe
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v3
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.VERSION == 'unstable' && format('unstable-{0}', github.run_id) || env.VERSION }}
           name: ${{ env.PROJECT }} ${{ env.VERSION }} for Windows
           prerelease: ${{ contains(env.VERSION, 'unstable') }}
           files: |
-            src/build/*.msi
-            src/build/*.zip
-            src/build/*${{ env.PROJECT }}*.exe
-            src/build/Release/*${{ env.PROJECT }}*.exe
-            src/build/bin/Release/*${{ env.PROJECT }}*.exe
-            !src/build/**/test*
-            !src/build/**/test_*
+            build/*.msi
+            build/*.zip
+            build/bin/Release/*${{ env.PROJECT }}*.exe
+            build/bin/*${{ env.PROJECT }}*.exe

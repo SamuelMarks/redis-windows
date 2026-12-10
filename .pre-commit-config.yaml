@@ -1,0 +1,45 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.5.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+
+  - repo: local
+    hooks:
+      - id: forbid-patch-and-diff-files
+        name: Prohibit *.patch and *.diff files
+        entry: Patch and diff files are prohibited; use cdd-c-transform and auto-win-msvc
+        language: fail
+        files: \.(patch|diff)$
+
+      - id: forbid-patch-commands-and-debug-logs
+        name: Prohibit git apply, PATCH_COMMAND, and debug.log hacks
+        entry: (git[ \t]+apply|PATCH_COMMAND|debug\.log)
+        language: pygrep
+        exclude: ^\.pre-commit-config\.yaml$
+
+      - id: forbid-cmake-c-source-string-replace
+        name: Prohibit C-source string(REPLACE) patching in CMake
+        entry: string[ \t]*\([ \t]*(REGEX[ \t]+)?REPLACE[^)]*(\.[ch]\b|patched/|CONTENT|_SRCS)
+        language: pygrep
+        files: (^CMakeLists\.txt$|\.cmake$)
+
+      - id: python-ruff-check
+        name: Ruff lint check on Python scripts
+        entry: ruff check
+        language: system
+        types: [python]
+
+      - id: python-mypy-strict
+        name: Mypy strict type check on Python scripts
+        entry: mypy --strict
+        language: system
+        types: [python]
+
+      - id: python-interrogate-docstrings
+        name: Interrogate 100% docstring coverage on Python scripts
+        entry: interrogate --fail-under=100 -v
+        language: system
+        types: [python]
